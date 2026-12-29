@@ -236,7 +236,8 @@ class Hono<
           const outer = c.errorHandler
           writable.errorHandler = app.errorHandler as ErrorHandler
           try {
-            return (await compose([], app.errorHandler)(c, () => r.handler(c, next))).res
+            const context = await compose([], app.errorHandler)(c, () => r.handler(c, next))
+            return context.finalized ? context.res : undefined
           } finally {
             writable.errorHandler = outer
           }

@@ -2130,6 +2130,69 @@ describe('Hono with `app.route`', () => {
       expect(await res.text()).toBe('404 Not Found by app')
     })
 
+    it('/sub/explicit-404 and unfinalized middleware should not fabricate 200 when sub registers onError', async () => {
+      const root = new Hono()
+      root.notFound((c) => c.text('404 Not Found by app', 404))
+      root.onError((err, c) => c.text(`app error: ${err.message}`, 500))
+
+      const subWithErr = new Hono()
+      subWithErr.onError((err, c) => c.text(`sub error: ${err.message}`, 500))
+      subWithErr.get('/explicit-404', async (c) => {
+        c.header('explicit', '1')
+      })
+      subWithErr.use('/forgot-next', async () => {})
+      subWithErr.get('/forgot-next', (c) => c.text('ok'))
+      subWithErr.get('/boom', async () => {
+        await Promise.resolve()
+        throw new Error('sub boom')
+      })
+      subWithErr.get('/ok', async (c) => {
+        await Promise.resolve()
+        return c.text('ok')
+      })
+
+      root.route('/sub', subWithErr)
+
+      const res404 = await root.request('https://example.com/sub/explicit-404')
+      expect(res404.status).toBe(404)
+      expect(res404.headers.get('explicit')).toBe('1')
+      expect(await res404.text()).toBe('404 Not Found by app')
+
+      const resForgotNext = await root.request('https://example.com/sub/forgot-next')
+      expect(resForgotNext.status).toBe(500)
+      expect(await resForgotNext.text()).toContain('Context is not finalized')
+
+      const resBoom = await root.request('https://example.com/sub/boom')
+      expect(resBoom.status).toBe(500)
+      expect(await resBoom.text()).toBe('sub error: sub boom')
+
+      const resOk = await root.request('https://example.com/sub/ok')
+      expect(resOk.status).toBe(200)
+      expect(await resOk.text()).toBe('ok')
+
+      // Preserves finalized response materialization when sub-app middleware clears c.res
+      // and outer middleware subsequently writes headers via c.header().
+      const rootClear = new Hono()
+      rootClear.use('/sub/*', async (c, next) => {
+        await next()
+        c.header('X-After', 'yes')
+        c.res = c.text('public', 201)
+      })
+      const subClear = new Hono()
+      subClear.onError((err, c) => c.text(`sub error: ${err.message}`, 500))
+      subClear.use('/cleared', async (c, next) => {
+        await next()
+        c.res = undefined
+      })
+      subClear.get('/cleared', (c) => c.text('inner'))
+      rootClear.route('/sub', subClear)
+
+      const resCleared = await rootClear.request('https://example.com/sub/cleared')
+      expect(resCleared.status).toBe(201)
+      expect(resCleared.headers.get('X-After')).toBe('yes')
+      expect(await resCleared.text()).toBe('public')
+    })
+
     it('/implicit-404 should be handled by app', async () => {
       const res = await app.request('https://example.com/implicit-404')
       expect(res.status).toBe(404)
